@@ -1,0 +1,4 @@
+# The files for ARM64 that are ours also where only signed code runs (inside.sh pe, signed.py). All others are Proton's.
+ntdll.dll win32u.dll user32.dll gdi32.dll imm32.dll kernel32.dll kernelbase.dll nsi.dll wow64.dll wow64win.dll
+bcrypt.dll crypt32.dll cryptnet.dll dnsapi.dll dwrite.dll mmdevapi.dll secur32.dll ws2_32.dll winspool.drv opengl32.dll
+sechost.dll rpcrt4.dll combase.dll setupapi.dll cfgmgr32.dll dbghelp.dll wininet.dll explorer.exe services.exe steam.exe lsteamclient.dll

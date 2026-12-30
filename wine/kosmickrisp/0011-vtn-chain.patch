@@ -1,0 +1,12 @@
+spirv: fail translation when access-chain allocation fails
+
+--- a/src/compiler/spirv/vtn_variables.c
++++ b/src/compiler/spirv/vtn_variables.c
+@@ -168,6 +168,7 @@
+    size_t size = sizeof(*chain) +
+                  (MAX2(length, 1) - 1) * sizeof(chain->link[0]);
+    chain = vtn_zalloc_size(b, size);
++   vtn_fail_if(!chain, "Failed to allocate SPIR-V access chain");
+    chain->length = length;
+
+    return chain;

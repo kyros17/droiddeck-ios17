@@ -1,0 +1,21 @@
+# Only our own source goes in. Valve's files, logs, keys, device data and downloads stay out, so everything is ignored unless named here.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/.gitlab-ci.yml
+!/LICENSE
+!/NOTICE.md
+!/README.md
+!/CONTRIBUTING.md
+!/build.sh
+!/dev.sh
+!/app/
+!/docs/
+!/wine/
+!/fexwasm/
+/fexwasm/wine/out/
+!/tools/
+!/unlock/
+/wine/out/
+__pycache__/

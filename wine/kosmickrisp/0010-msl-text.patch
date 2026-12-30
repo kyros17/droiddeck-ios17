@@ -1,0 +1,176 @@
+kk: propagate MSL text allocation failures instead of retrying via NULL
+
+--- a/src/util/string_buffer.c
++++ b/src/util/string_buffer.c
+@@ -23,6 +23,7 @@
+  */
+
+ #include "string_buffer.h"
++#include <stdint.h>
+
+ static bool
+ ensure_capacity(struct _mesa_string_buffer *str, uint32_t needed_capacity)
+@@ -31,13 +32,19 @@
+       return true;
+
+    /* Too small, double until we can fit the new string */
+-   uint32_t new_capacity = str->capacity * 2;
+-   while (needed_capacity > new_capacity)
++   uint32_t new_capacity = str->capacity ? str->capacity : 1;
++   while (needed_capacity > new_capacity) {
++      if (new_capacity > UINT32_MAX / 2) {
++         new_capacity = needed_capacity;
++         break;
++      }
+       new_capacity *= 2;
++   }
+
+-   str->buf = reralloc_array_size(str, str->buf, sizeof(char), new_capacity);
+-   if (str->buf == NULL)
++   char *buf = reralloc_array_size(str, str->buf, sizeof(char), new_capacity);
++   if (buf == NULL)
+       return false;
++   str->buf = buf;
+
+    str->capacity = new_capacity;
+    return true;
+@@ -129,7 +136,9 @@
+       }
+
+       /* Not enough space, resize and retry */
+-      ensure_capacity(str, str->length + len + 1);
++      str->buf[str->length] = '\0';
++      if (!ensure_capacity(str, str->length + len + 1))
++         return false;
+    }
+
+    return false;
+--- a/src/kosmickrisp/compiler/msl_private.h
++++ b/src/kosmickrisp/compiler/msl_private.h
+@@ -23,6 +23,7 @@
+    struct hash_table *types;
+    nir_shader *shader;
+    struct _mesa_string_buffer *text;
++   bool text_failed;
+    uint64_t disabled_workarounds;
+    bool uses_per_draw_data;
+    unsigned short indentlevel;
+@@ -30,20 +31,26 @@
+    struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
+ };
+
+-#define P_IND(ctx, ...)                                                        \
++/* Once a write fails, do not submit partial source to Metal. */
++#define P(ctx, ...)                                                            \
+    do {                                                                        \
+-      for (unsigned i = 0; i < (ctx)->indentlevel; i++)                        \
+-         _mesa_string_buffer_append((ctx)->text, "    ");                      \
+-      _mesa_string_buffer_printf((ctx)->text, __VA_ARGS__);                    \
++      if (!(ctx)->text_failed &&                                               \
++          !_mesa_string_buffer_printf((ctx)->text, __VA_ARGS__))              \
++         (ctx)->text_failed = true;                                            \
+    } while (0);
+-
+-#define P(ctx, ...) _mesa_string_buffer_printf((ctx)->text, __VA_ARGS__);
+
+ #define P_INDENT(ctx)                                                          \
+    do {                                                                        \
+-      for (unsigned i = 0; i < (ctx)->indentlevel; i++)                        \
+-         _mesa_string_buffer_append((ctx)->text, "    ");                      \
+-   } while (0)
++      for (unsigned i = 0; i < (ctx)->indentlevel && !(ctx)->text_failed; i++) \
++         if (!_mesa_string_buffer_append((ctx)->text, "    "))                 \
++            (ctx)->text_failed = true;                                         \
++   } while (0);
++
++#define P_IND(ctx, ...)                                                        \
++   do {                                                                        \
++      P_INDENT(ctx);                                                           \
++      P(ctx, __VA_ARGS__);                                                     \
++   } while (0);
+
+ /* Perform type inference. The returned value is a
+  * map from nir_def* to base type.*/
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2563,6 +2563,8 @@
+       .text = _mesa_string_buffer_create(options->mem_ctx, 1024),
+       .disabled_workarounds = options->disabled_workarounds,
+    };
++   if (!ctx.text)
++      return NULL;
+    nir_function_impl *impl = nir_shader_get_entrypoint(shader);
+    msl_gather_info(&ctx, options);
+
+@@ -2599,6 +2601,10 @@
+    P(&ctx, "}\n");
+    char *ret = ctx.text->buf;
+    _mesa_hash_table_destroy(ctx.types, NULL);
++   if (ctx.text_failed) {
++      ralloc_free(ctx.text);
++      return NULL;
++   }
+    ralloc_steal(options->mem_ctx, ctx.text->buf);
+    ralloc_free(ctx.text);
+    return ret;
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1021,6 +1021,10 @@
+    }
+
+    data->code = nir_to_msl(nir, &translate_options);
++   if (!data->code) {
++      ralloc_free(nir);
++      return;
++   }
+    const char *entrypoint_name = nir_shader_get_entrypoint(nir)->function->name;
+
+    /* We need to steal so it doesn't get destroyed with the nir. Needs to happen
+@@ -1152,6 +1156,11 @@
+       memset(&nir->info.cs, 0, sizeof(nir->info.cs));
+       nir->xfb_info = NULL;
+       kk_compile_msl(pdev, nir, state, &shader->gs_main);
++      if (!shader->gs_main.code) {
++         ralloc_free(rast);
++         kk_shader_destroy(&dev->vk, shader, pAllocator);
++         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++      }
+
+       /* From here on, nir is the rasterization VS of the GS */
+       nir = rast;
+@@ -1168,6 +1177,10 @@
+    }
+
+    kk_compile_msl(pdev, nir, state, &shader->msl_data[stage]);
++   if (!shader->msl_data[stage].code) {
++      kk_shader_destroy(&dev->vk, shader, pAllocator);
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
+
+    *shader_out = shader;
+
+--- a/src/kosmickrisp/kosmicomp.c
++++ b/src/kosmickrisp/kosmicomp.c
+@@ -188,6 +188,10 @@
+    };
+    char *msl_text = nir_to_msl(shader, &translate_options);
+
++   if (!msl_text) {
++      ralloc_free(shader);
++      return 4;
++   }
+    fputs(msl_text, stdout);
+
+    ralloc_free(msl_text);
+--- a/src/kosmickrisp/clc/kk_clc.c
++++ b/src/kosmickrisp/clc/kk_clc.c
+@@ -313,5 +313,9 @@
+          nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+          struct nir_to_msl_options options = {};
+          const char *msl = nir_to_msl(s, &options);
++         if (!msl) {
++            ralloc_free(s);
++            return 1;
++         }
+          print_shader(fp_c, libfunc->name, target, v, msl, s);
+          ralloc_free((void *)msl);
