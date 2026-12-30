@@ -218,6 +218,13 @@ static NSString *reach_dyld(void) {
         if (text[i] == (0xD2800010 | 197 << 5) && !map) map = text + i;
         if (text[i] == (0xD2800010 | 92 << 5) && !control) control = text + i;
     }
+    if (!map || !control) {  // Diagnostics: where dyld is, and every system call in it with the two instructions before
+        note("dyld at %p, flags %x, info version %u", h, h->flags, ((struct dyld_all_image_infos *)info.all_image_info_addr)->version);
+        int found = 0;
+        for (size_t i = 2; i < words && found < 200; i++)
+            if (text[i] == 0xD4001001) { note("svc +%zx: %08x %08x", i * 4, text[i - 2], text[i - 1]); found++; }
+        note("%d system calls", found);
+    }
     if (!map || !control) { note("dyld looks different: %zu words, mmap %p, fcntl %p", words, map, control); return NOT_FOUND; }
     return redirect(map, my_mmap) && redirect(control, my_fcntl) ? nil : NOT_CHANGED;
 }
