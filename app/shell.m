@@ -224,6 +224,20 @@ static NSString *reach_dyld(void) {
         for (size_t i = 2; i < words && found < 200; i++)
             if (text[i] == 0xD4001001) { note("svc +%zx: %08x %08x", i * 4, text[i - 2], text[i - 1]); found++; }
         note("%d system calls", found);
+        for (size_t i = 0; i + 6 < words; i++) {  // the two numbers wherever they are, and jumps that someone else has put in
+            bool number = text[i] == (0xD2800010 | 197 << 5) || text[i] == (0xD2800010 | 92 << 5);
+            bool jumps = text[i] == 0x58000050 && text[i + 1] == 0xD61F0200;
+            if (!number && !jumps) continue;
+            note("%s +%zx: %08x %08x %08x %08x %08x %08x", jumps ? "jump" : "number", i * 4, text[i], text[i + 1], text[i + 2], text[i + 3], text[i + 4], text[i + 5]);
+            if (jumps) {
+                void *to = *(void **)(text + i + 2);
+                Dl_info d = {0};
+                dladdr(to, &d);
+                note("  to %p in %s %s", to, d.dli_fname ? d.dli_fname : "?", d.dli_sname ? d.dli_sname : "?");
+            }
+        }
+        for (size_t i = 0x73400 / 4; i < 0x73600 / 4 && i + 4 <= words; i += 4)  // what follows the last system call
+            note("after +%zx: %08x %08x %08x %08x", i * 4, text[i], text[i + 1], text[i + 2], text[i + 3]);
     }
     if (!map || !control) { note("dyld looks different: %zu words, mmap %p, fcntl %p", words, map, control); return NOT_FOUND; }
     return redirect(map, my_mmap) && redirect(control, my_fcntl) ? nil : NOT_CHANGED;
